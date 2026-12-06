@@ -51,6 +51,7 @@ fn main() {
     .iter()
     .flat_map(|dir| read_dir_files(dir))
     .chain(vec![
+        "xz/src/common/tuklib_cgroup.c".into(),
         "xz/src/common/tuklib_cpucores.c".into(),
         "xz/src/common/tuklib_physmem.c".into(),
     ])
