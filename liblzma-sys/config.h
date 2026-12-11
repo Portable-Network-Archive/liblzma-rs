@@ -59,3 +59,33 @@
     #define HAVE_CLOCK_GETTIME 1
     #define HAVE_DECL_CLOCK_MONOTONIC 1
 #endif
+
+// Enable the same performance features that the upstream xz
+// configure/CMake build enables. The architecture macros come from
+// the compiler itself, so this also works when cross-compiling.
+
+// Fast unaligned memory access is safe and fast on these
+// architectures. It speeds up the encoder match finder
+// (memcmplen) and the decoder dictionary copying.
+#if defined(__x86_64__) || defined(__i386__) \
+        || defined(_M_X64) || defined(_M_IX86) \
+        || defined(__aarch64__) || defined(_M_ARM64)
+#define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#endif
+
+// CRC32/CRC64 with PCLMULQDQ on x86. The optimized code is selected
+// at runtime via CPUID, so binaries still run on CPUs without
+// PCLMULQDQ. EDG-based compilers are excluded because they cannot
+// use the target attribute that the upstream code relies on
+// (upstream build systems check for this too). HAVE_CPUID_H is not
+// defined with MSVC-compatible compilers because the upstream code
+// uses __cpuid from <intrin.h> there instead of <cpuid.h>.
+#if !defined(__EDG__) \
+        && (defined(__x86_64__) || defined(__i386__) \
+            || defined(_M_X64) || defined(_M_IX86))
+#define HAVE_IMMINTRIN_H 1
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(_MSC_VER)
+#define HAVE_CPUID_H 1
+#endif
+#define HAVE_USABLE_CLMUL 1
+#endif
