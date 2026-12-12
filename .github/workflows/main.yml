@@ -20,6 +20,11 @@ jobs:
             rust: beta
           - os: ubuntu-latest
             rust: nightly
+          - os: ubuntu-24.04-arm
+            rust: stable
+          - os: ubuntu-24.04-arm
+            rust: stable
+            static: yes
           - os: macos-latest
             rust: stable
           - os: macos-latest
@@ -42,6 +47,11 @@ jobs:
             target: i686-pc-windows-gnu
           - os: windows-latest
             rust: stable-x86_64-gnu
+          - os: windows-11-arm
+            rust: stable-aarch64-pc-windows-msvc
+          - os: windows-11-arm
+            rust: stable-aarch64-pc-windows-msvc
+            static: yes
     steps:
     - uses: actions/checkout@v7
       with:
