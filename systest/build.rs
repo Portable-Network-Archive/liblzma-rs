@@ -15,5 +15,13 @@ fn main() {
     cfg.skip_type(|n| n == "__enum_ty" || n == "lzma_index");
     cfg.skip_struct(|n| n == "lzma_index_s");
     cfg.skip_roundtrip(|n| n == "lzma_index_s");
+    // ctest2 compiles its generated code with /Wall /WX (warnings as errors).
+    // C4746 (off by default, enabled by /Wall) fires for the volatile
+    // accesses in the generated code and its text depends on the /volatile
+    // setting, so it cannot be avoided on ARM64 MSVC. The generated code
+    // only checks byte values, not memory ordering, so disable it.
+    if env::var("TARGET").is_ok_and(|t| t.contains("msvc")) {
+        cfg.flag("/wd4746");
+    }
     cfg.generate("../liblzma-sys/src/lib.rs", "all.rs");
 }
