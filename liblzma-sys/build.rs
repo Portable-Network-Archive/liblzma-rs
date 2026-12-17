@@ -69,13 +69,19 @@ fn main() {
 
     let mut build = cc::Build::new();
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build
+            .define("_DARWIN_C_SOURCE", "1")
+            .define("TUKLIB_CPUCORES_SYSCTL", "1")
+            .define("TUKLIB_PHYSMEM_SYSCONF", "1");
+    }
+
     if !cfg!(debug_assertions) {
         build.define("NDEBUG", None);
     }
 
     build
         .files(src_files)
-        // all C preproc defines are in `./config.h`
         .define("HAVE_CONFIG_H", "1")
         .include("xz/src/liblzma/api")
         .include("xz/src/liblzma/lzma")
