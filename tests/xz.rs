@@ -86,3 +86,14 @@ fn mixed_filter_options_outlive_filters() {
         .unwrap();
     assert_eq!(decoded, input);
 }
+
+#[cfg(all(target_os = "macos", feature = "static"))]
+#[test]
+fn bundled_hardware_information() {
+    let (threads, memory) =
+        unsafe { (liblzma_sys::lzma_cputhreads(), liblzma_sys::lzma_physmem()) };
+    assert!(
+        threads > 0 && memory > 0,
+        "liblzma reported {threads} CPU threads and {memory} bytes of physical memory"
+    );
+}
