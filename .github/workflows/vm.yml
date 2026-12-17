@@ -1,0 +1,143 @@
+name: VM Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "liblzma-sys/**"
+      - "tests/**"
+      - "Cargo.toml"
+      - "Cargo.lock.msrv"
+      - ".github/workflows/vm.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "liblzma-sys/**"
+      - "tests/**"
+      - "Cargo.toml"
+      - "Cargo.lock.msrv"
+      - ".github/workflows/vm.yml"
+
+permissions:
+  contents: read
+
+env:
+  VM_TEST: |
+    set -e
+    if [ -f "$HOME/.cargo/env" ]; then
+      . "$HOME/.cargo/env"
+    fi
+    uname -a
+    rustc -vV
+
+    os=$(uname -s)
+    case "$os" in
+      FreeBSD|NetBSD|OpenBSD)
+        pkg-config --atleast-version=5.8.0 liblzma
+        pkg-config --modversion liblzma
+        libdir=$(pkg-config --variable=libdir liblzma)
+        export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        ;;
+    esac
+
+    cargo test --locked --verbose
+    cargo test --locked --no-default-features --features static
+    case "$os" in
+      FreeBSD|NetBSD|OpenBSD)
+        cargo test --locked --verbose --features parallel
+        ;;
+      SunOS)
+        cargo test --locked --features static,parallel
+        ;;
+      DragonFly)
+        printf '%s\n' 'Bundled parallel is not tested on BSD (xz2-rs#134).'
+        ;;
+    esac
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [FreeBSD, NetBSD, OpenBSD, DragonFly BSD, Solaris, OmniOS]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - run: cp Cargo.lock.msrv Cargo.lock
+      - name: Test in FreeBSD
+        if: matrix.os == 'FreeBSD'
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "15.1"
+          copyback: false
+          disable-cache: true
+          prepare: |
+            set -e
+            pkg install -y curl pkgconf
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal
+          run: ${{ env.VM_TEST }}
+      - name: Test in NetBSD
+        if: matrix.os == 'NetBSD'
+        uses: vmactions/NetBSD-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        with:
+          copyback: false
+          disable-cache: true
+          prepare: |
+            set -e
+            /usr/sbin/pkg_add -v curl pkgconf xz
+            /usr/pkg/bin/curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal
+          run: ${{ env.VM_TEST }}
+      - name: Test in OpenBSD
+        if: matrix.os == 'OpenBSD'
+        uses: vmactions/OpenBSD-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        with:
+          copyback: false
+          disable-cache: true
+          prepare: /usr/sbin/pkg_add -I -v rust xz
+          run: ${{ env.VM_TEST }}
+      - name: Test in DragonFly BSD
+        if: matrix.os == 'DragonFly BSD'
+        uses: vmactions/dragonflybsd-vm@84881684c8771163f1dd37820a358aa3cd8bc2f2 # v1.3.5
+        with:
+          copyback: false
+          disable-cache: true
+          prepare: |
+            set -e
+            pkg upgrade -y
+            pkg install -y rust
+          run: ${{ env.VM_TEST }}
+      - name: Test in Solaris
+        if: matrix.os == 'Solaris'
+        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7 # v1.4.2
+        with:
+          copyback: false
+          disable-cache: true
+          prepare: |
+            set -e
+            pkg install gcc curl
+            curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/psumbera/rustup/4cd1bc91fc0cf5449e6b09145f6061c90fa46401/rustup-init.sh -o /tmp/rustup-init.sh
+            RUSTUP_INIT_SKIP_PATH_CHECK=yes sh /tmp/rustup-init.sh -y --profile minimal
+          run: ${{ env.VM_TEST }}
+      - name: Test in OmniOS
+        if: matrix.os == 'OmniOS'
+        uses: vmactions/omnios-vm@aeee92416495d9685b2997d954f6b063ae5b832d # v1.3.8
+        with:
+          copyback: false
+          disable-cache: true
+          prepare: |
+            set -e
+            pkg install curl pkg:/developer/gcc13
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal
+          run: |
+            export CC=/usr/bin/gcc-13
+            export CARGO_TARGET_X86_64_UNKNOWN_ILLUMOS_LINKER="$CC"
+            ${{ env.VM_TEST }}
