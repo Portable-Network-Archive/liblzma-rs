@@ -112,6 +112,36 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
     ))?;
     source.read_exact(&mut footer)?;
 
+    // A Stream Footer ends with nonzero magic bytes. Stream Padding is
+    // made of four-byte groups of zeros and can be skipped in chunks.
+    let padded_stream_end = if footer.ends_with(&[0; 4]) {
+        let mut stream_end = source.stream_position()?;
+        let mut chunk = [0; 4096];
+        loop {
+            let len = stream_end.min(chunk.len() as u64) as usize;
+            source.seek(io::SeekFrom::Start(stream_end - len as u64))?;
+            source.read_exact(&mut chunk[..len])?;
+            let padding = chunk[..len]
+                .rchunks_exact(4)
+                .take_while(|word| *word == [0; 4])
+                .count()
+                * 4;
+            stream_end -= padding as u64;
+            if padding != len || stream_end == 0 {
+                break;
+            }
+        }
+
+        let footer_start = stream_end
+            .checked_sub(footer.len() as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "Failed to parse lzma footer"))?;
+        source.seek(io::SeekFrom::Start(footer_start))?;
+        source.read_exact(&mut footer)?;
+        Some(stream_end)
+    } else {
+        None
+    };
+
     let lzma_stream_flags = unsafe {
         let mut lzma_stream_flags = MaybeUninit::uninit();
         let ret =
@@ -130,9 +160,17 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
     let index_plus_footer =
         liblzma_sys::LZMA_STREAM_HEADER_SIZE as usize + lzma_stream_flags.backward_size as usize;
 
-    source.seek(io::SeekFrom::End(0 - index_plus_footer as i64))?;
+    if let Some(stream_end) = padded_stream_end {
+        let index_start = stream_end
+            .checked_sub(index_plus_footer as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "Failed to parse lzma footer"))?;
+        source.seek(io::SeekFrom::Start(index_start))?;
+    } else {
+        source.seek(io::SeekFrom::End(0 - index_plus_footer as i64))?;
+    }
 
     let buf = source
+        .by_ref()
         .bytes()
         .take(index_plus_footer)
         .collect::<io::Result<Vec<u8>>>()?;
@@ -167,6 +205,9 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
         uncompressed_size
     };
 
+    if padded_stream_end.is_some() {
+        source.seek(io::SeekFrom::End(0))?;
+    }
     Ok(uncompressed_size)
 }
 
@@ -212,6 +253,24 @@ mod tests {
             let s = super::uncompressed_size(std::io::Cursor::new(e)).unwrap();
 
             (s as usize) == v.len()
+        }
+    }
+
+    #[test]
+    fn size_of_padded_stream() {
+        let xz = encode_all(&b"hello world"[..], 1).unwrap();
+
+        for padding in [0, 4, 8, 12, 16 * 1024 + 4] {
+            let mut padded = xz.clone();
+            padded.resize(padded.len() + padding, 0);
+            let mut source = io::Cursor::new(padded);
+
+            assert_eq!(
+                uncompressed_size(&mut source).unwrap(),
+                11,
+                "padding: {padding}"
+            );
+            assert_eq!(source.position(), source.get_ref().len() as u64);
         }
     }
 }
