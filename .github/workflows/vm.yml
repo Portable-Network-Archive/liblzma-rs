@@ -46,12 +46,15 @@ env:
     case "$os" in
       FreeBSD|NetBSD|OpenBSD)
         cargo test --locked --verbose --features parallel
+        if [ "$os" = FreeBSD ]; then
+          cargo test --locked --features static,parallel
+        fi
         ;;
       SunOS)
         cargo test --locked --features static,parallel
         ;;
       DragonFly)
-        printf '%s\n' 'Bundled parallel is not tested on BSD (xz2-rs#134).'
+        printf '%s\n' 'Bundled parallel is not tested on DragonFly BSD (xz2-rs#134).'
         ;;
     esac
 
