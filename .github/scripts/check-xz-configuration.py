@@ -48,6 +48,11 @@ def apply_macro_options(defines, arguments):
                 defines.pop(name, None)
 
 
+def feature_test_macros(defines):
+    # These XZ settings must be visible before any preincluded system headers.
+    return {(name, value) for name, value in defines.items() if name.startswith("_")}
+
+
 def cmake_target(directory, pthread_in_libc):
     replies = directory / ".cmake/api/v1/reply"
     index = json.loads(max(replies.glob("index-*.json")).read_text())
@@ -101,14 +106,11 @@ def cargo_target(messages, archiver, trace):
     output = Path(script["out_dir"])
     config = (output / "config.h").read_text()
     names = set(re.findall(r"^#[ \t]*define[ \t]+([A-Za-z_]\w*)", config, re.MULTILINE))
-    command_defines = dict(re.findall(r"^// -D(\w+)=(\w+)$", config, re.MULTILINE))
     observed = json.loads(trace.read_text())
     arguments = observed["arguments"]
-    actual = {}
-    apply_macro_options(actual, arguments)
-    if {name: actual.get(name) for name in command_defines} != command_defines:
-        raise ValueError("target compiler did not receive the recorded -D arguments")
-    names.update(actual)
+    command_defines = {}
+    apply_macro_options(command_defines, arguments)
+    names.update(command_defines)
     defines = {
         name: value for name, value in re.findall(
             r"^#define[ \t]+([A-Za-z_]\w*)[ \t]+(.+)$", observed["macros"], re.MULTILINE
@@ -122,12 +124,13 @@ def cargo_target(messages, archiver, trace):
         for obj in objects if Path(obj).suffix in (".o", ".obj")
     }
     libraries = {lib.split("=")[-1] for lib in script["linked_libs"]} - {"lzma"}
-    return defines, sources, libraries, options(arguments)
+    return (defines, sources, libraries, options(arguments),
+            feature_test_macros(command_defines))
 
 
 def compare(cmake, cargo):
     groups, expected_sources, expected_libraries = cmake
-    defines, sources, libraries, command_options = cargo
+    defines, sources, libraries, command_options, feature_macros = cargo
     thread_modes = {"MYTHREAD_POSIX", "MYTHREAD_VISTA", "MYTHREAD_WIN95"}
     if not any(thread_modes & expected.keys() for expected, _ in groups):
         # The crate keeps its existing public hardware query without parallel.
@@ -137,6 +140,9 @@ def compare(cmake, cargo):
     for index, (expected_defines, expected_options) in enumerate(groups):
         expected[f"definitions (C group {index})"] = set(expected_defines.items())
         actual[f"definitions (C group {index})"] = set(defines.items())
+        early_defines = f"command-line feature-test definitions (C group {index})"
+        expected[early_defines] = feature_test_macros(expected_defines)
+        actual[early_defines] = feature_macros
         expected[f"compiler options (C group {index})"] = set(expected_options.items())
         actual[f"compiler options (C group {index})"] = set(command_options.items())
     matches = True

@@ -49,8 +49,6 @@
 #    if defined(_MSC_VER) || (defined(__ARM_FEATURE_UNALIGNED) \
                              && (!defined(__GNUC__) || defined(__clang__)))
 #      define TUKLIB_FAST_UNALIGNED_ACCESS 1
-#    elif defined(LIBLZMA_RS_PROBE_UNALIGNED) && defined(__ARM_FEATURE_UNALIGNED)
-#      define LIBLZMA_RS_CHECK_UNALIGNED 1
 #    endif
 #  elif defined(__i386__) || defined(__i386) \
         || defined(__x86_64__) || defined(__x86_64) || defined(__amd64) \
@@ -67,7 +65,5 @@
 #    define TUKLIB_FAST_UNALIGNED_ACCESS 1
 #  elif defined(__riscv) && (defined(__riscv_misaligned_fast) || defined(_MSC_VER))
 #    define TUKLIB_FAST_UNALIGNED_ACCESS 1
-#  elif defined(LIBLZMA_RS_PROBE_UNALIGNED) && defined(__loongarch__)
-#    define LIBLZMA_RS_CHECK_UNALIGNED 1
 #  endif
 #endif
