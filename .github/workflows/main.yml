@@ -78,6 +78,18 @@ jobs:
       if: matrix.static == 'yes'
       run: echo "LZMA_API_STATIC=1" >> "$GITHUB_ENV"
       shell: bash
+    - name: Compare bundled XZ configuration with CMake
+      if: matrix.static == 'yes' && startsWith(matrix.os, 'ubuntu')
+      run: |
+        build="$RUNNER_TEMP/xz-cmake"
+        mkdir -p "$build/.cmake/api/v1/query"
+        touch "$build/.cmake/api/v1/query/codemodel-v2"
+        cmake -S liblzma-sys/xz -B "$build" -DCMAKE_BUILD_TYPE=Debug \
+          -DBUILD_SHARED_LIBS=OFF -DXZ_THREADS=yes -DXZ_NLS=OFF
+        CC="$PWD/.github/scripts/trace-xz-compiler.py" XZ_CC_TRACE="$build/cc.json" \
+          cargo check --features static,parallel --message-format=json > "$build/cargo.json"
+        python3 .github/scripts/check-xz-configuration.py \
+          "$build" "$build/cargo.json" --cc-trace "$build/cc.json"
     - name: copy Cargo.lock for msrv check
       if: matrix.rust == '1.60'
       run: |

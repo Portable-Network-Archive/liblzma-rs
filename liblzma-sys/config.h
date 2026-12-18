@@ -43,49 +43,27 @@
 #define HAVE_MF_HC3 1
 #define HAVE_MF_HC4 1
 
-#if defined(MSC_VER) || defined(WIN32) || defined(WIN64) || defined(_WIN32)
-    #if defined(LZMA_SYS_ENABLE_THREADS)
-        // change to `MYTHREAD_WIN95` if targeting Windows XP or earlier
-        #define MYTHREAD_VISTA 1
-    #endif
-#else
-    #define _POSIX_C_SOURCE 199506L
-    #if defined(LZMA_SYS_ENABLE_THREADS)
-        #define MYTHREAD_POSIX 1
-    #endif
-#endif
-
-#if defined(__sun) || defined(__FreeBSD__)
-    #define HAVE_CLOCK_GETTIME 1
-    #define HAVE_DECL_CLOCK_MONOTONIC 1
-#endif
-
-// Enable the same performance features that the upstream xz
-// configure/CMake build enables. The architecture macros come from
-// the compiler itself, so this also works when cross-compiling.
-
-// Fast unaligned memory access is safe and fast on these
-// architectures. It speeds up the encoder match finder
-// (memcmplen) and the decoder dictionary copying.
-#if defined(__x86_64__) || defined(__i386__) \
-        || defined(_M_X64) || defined(_M_IX86) \
-        || defined(__aarch64__) || defined(_M_ARM64)
-#define TUKLIB_FAST_UNALIGNED_ACCESS 1
-#endif
-
-// CRC32/CRC64 with PCLMULQDQ on x86. The optimized code is selected
-// at runtime via CPUID, so binaries still run on CPUs without
-// PCLMULQDQ. EDG-based compilers are excluded because they cannot
-// use the target attribute that the upstream code relies on
-// (upstream build systems check for this too). HAVE_CPUID_H is not
-// defined with MSVC-compatible compilers because the upstream code
-// uses __cpuid from <intrin.h> there instead of <cpuid.h>.
-#if !defined(__EDG__) \
-        && (defined(__x86_64__) || defined(__i386__) \
-            || defined(_M_X64) || defined(_M_IX86))
-#define HAVE_IMMINTRIN_H 1
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(_MSC_VER)
-#define HAVE_CPUID_H 1
-#endif
-#define HAVE_USABLE_CLMUL 1
+#ifndef TUKLIB_FAST_UNALIGNED_ACCESS
+// ARM64EC also defines _M_X64.
+#  if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+#    if defined(_MSC_VER) || (defined(__ARM_FEATURE_UNALIGNED) \
+                             && (!defined(__GNUC__) || defined(__clang__)))
+#      define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#    endif
+#  elif defined(__i386__) || defined(__i386) \
+        || defined(__x86_64__) || defined(__x86_64) || defined(__amd64) \
+        || defined(_M_IX86) || defined(_M_X64)
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(__powerpc64__) || defined(__ppc64__) || defined(__PPC64__) \
+        || (defined(_ARCH_PPC64) && defined(__64BIT__))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(WORDS_BIGENDIAN) && (defined(__powerpc__) || defined(__ppc__) \
+                                     || defined(__PPC__) || defined(_ARCH_PPC))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif (defined(__arm__) || defined(_M_ARM)) \
+        && (defined(__ARM_FEATURE_UNALIGNED) || defined(_MSC_VER))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(__riscv) && (defined(__riscv_misaligned_fast) || defined(_MSC_VER))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  endif
 #endif
