@@ -70,7 +70,9 @@ pub(super) fn configure(
     } else {
         None
     };
-    if os == "macos" {
+    if probe.link {
+        probe.hardware();
+    } else if os == "macos" {
         probe.define("TUKLIB_CPUCORES_SYSCTL");
         probe.define("TUKLIB_PHYSMEM_SYSCONF");
     }
@@ -199,6 +201,10 @@ impl<'a> Probe<'a> {
 
     fn compiles(&self, source: &str) -> bool {
         self.compile(source, &[], false)
+    }
+
+    fn header(&self, name: &str) -> bool {
+        self.codecheck(&format!("#include <{name}>\n{MAIN}"))
     }
 
     fn symbol(&self, header: &str, name: &str) -> bool {
@@ -337,6 +343,161 @@ int main(void)
             self.link_flags.pop();
         }
         panic!("the bundled liblzma parallel feature requires a target pthread library");
+    }
+
+    fn hardware(&mut self) {
+        if self.compiles(&format!(
+            "#if !defined(_WIN32) && !defined(__CYGWIN__)\n#error not Windows\n#endif\n{MAIN}"
+        )) {
+            return;
+        }
+        if let Some(definition) = self.first_linking(&[
+            (
+                "TUKLIB_CPUCORES_SCHED_GETAFFINITY",
+                r#"
+#include <sched.h>
+int main(void)
+{
+    cpu_set_t mask;
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0)
+        return 1;
+    return CPU_COUNT(&mask);
+}
+"#,
+            ),
+            (
+                "TUKLIB_CPUCORES_CPUSET",
+                r#"
+#include <sys/param.h>
+#include <sys/cpuset.h>
+int main(void)
+{
+    cpuset_t set;
+    return cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, sizeof(set), &set);
+}
+"#,
+            ),
+        ]) {
+            self.define(definition);
+        } else if self.sysctl(
+            r#"
+#ifdef __QNX__
+#error use sysconf on QNX
+#endif
+int main(void)
+{
+#ifdef HW_NCPUONLINE
+    int name[] = {CTL_HW, HW_NCPUONLINE};
+#else
+    int name[] = {CTL_HW, HW_NCPU};
+#endif
+    int value;
+    size_t size = sizeof(value);
+    return sysctl(name, 2, &value, &size, NULL, 0);
+}
+"#,
+        ) {
+            self.define("TUKLIB_CPUCORES_SYSCTL");
+        } else if let Some(definition) = self.first_linking(&[
+            (
+                "TUKLIB_CPUCORES_SYSCONF",
+                r#"
+#include <unistd.h>
+int main(void)
+{
+#ifdef _SC_NPROCESSORS_ONLN
+    return sysconf(_SC_NPROCESSORS_ONLN) < 1;
+#else
+    return sysconf(_SC_NPROC_ONLN) < 1;
+#endif
+}
+"#,
+            ),
+            (
+                "TUKLIB_CPUCORES_PSTAT_GETDYNAMIC",
+                r#"
+#include <sys/param.h>
+#include <sys/pstat.h>
+int main(void)
+{
+    struct pst_dynamic pst;
+    return pstat_getdynamic(&pst, sizeof(pst), 1, 0) < 0 || pst.psd_proc_cnt < 1;
+}
+"#,
+            ),
+        ]) {
+            self.define(definition);
+        }
+
+        if self.compiles(&format!(
+            "#if !defined(__OS2__) && !defined(__DJGPP__) && !defined(__VMS)               && !defined(AMIGA) && !defined(__AROS__) && !defined(__QNX__)\n             #error not a platform with built-in RAM detection\n#endif\n{MAIN}"
+        )) {
+            return;
+        }
+        if let Some(definition) = self.first_linking(&[
+            (
+                "TUKLIB_PHYSMEM_AIX",
+                r#"
+#include <sys/systemcfg.h>
+int main(void) { return _system_configuration.physmem < 1; }
+"#,
+            ),
+            (
+                "TUKLIB_PHYSMEM_SYSCONF",
+                r#"
+#include <unistd.h>
+int main(void) { return sysconf(_SC_PAGESIZE) < 1 || sysconf(_SC_PHYS_PAGES) < 1; }
+"#,
+            ),
+        ]) {
+            self.define(definition);
+        } else if self.sysctl(
+            r#"
+int main(void)
+{
+    int name[] = {CTL_HW, HW_PHYSMEM};
+    unsigned long value;
+    size_t size = sizeof(value);
+    return sysctl(name, 2, &value, &size, NULL, 0);
+}
+"#,
+        ) {
+            self.define("TUKLIB_PHYSMEM_SYSCTL");
+        } else if self.links(
+            r#"
+#include <sys/param.h>
+#include <sys/pstat.h>
+int main(void)
+{
+    struct pst_static pst;
+    return pstat_getstatic(&pst, sizeof(pst), 1, 0) < 0
+        || pst.physical_memory < 1 || pst.page_size < 1;
+}
+"#,
+        ) {
+            self.define("TUKLIB_PHYSMEM_PSTAT_GETSTATIC");
+        }
+    }
+
+    fn first_linking(&self, tests: &[(&'static str, &str)]) -> Option<&'static str> {
+        tests
+            .iter()
+            .find(|(_, source)| self.links(source))
+            .map(|(definition, _)| *definition)
+    }
+
+    fn sysctl(&mut self, test: &str) -> bool {
+        let sys_param = self.header("sys/param.h");
+        let param = if sys_param {
+            "#include <sys/param.h>\n"
+        } else {
+            ""
+        };
+        let found = self.links(&format!("{param}#include <sys/sysctl.h>\n{test}"));
+        if found && sys_param {
+            self.define("HAVE_SYS_PARAM_H");
+        }
+        found
     }
 }
 
