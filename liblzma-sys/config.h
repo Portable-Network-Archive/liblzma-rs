@@ -43,23 +43,6 @@
 #define HAVE_MF_HC3 1
 #define HAVE_MF_HC4 1
 
-#if defined(MSC_VER) || defined(WIN32) || defined(WIN64) || defined(_WIN32)
-    #if defined(LZMA_SYS_ENABLE_THREADS)
-        // change to `MYTHREAD_WIN95` if targeting Windows XP or earlier
-        #define MYTHREAD_VISTA 1
-    #endif
-#else
-    #define _POSIX_C_SOURCE 199506L
-    #if defined(LZMA_SYS_ENABLE_THREADS)
-        #define MYTHREAD_POSIX 1
-    #endif
-#endif
-
-#if defined(__sun) || defined(__FreeBSD__)
-    #define HAVE_CLOCK_GETTIME 1
-    #define HAVE_DECL_CLOCK_MONOTONIC 1
-#endif
-
 // Enable the same performance features that the upstream xz
 // configure/CMake build enables. The architecture macros come from
 // the compiler itself, so this also works when cross-compiling.

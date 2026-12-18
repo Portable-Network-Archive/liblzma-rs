@@ -1,0 +1,378 @@
+// Match the checks in the bundled XZ CMakeLists.txt and cmake/tuklib_*.cmake.
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const CONFIG: &str = include_str!("../config.h");
+const MAIN: &str = "int main(void) { return 0; }";
+const SYSTEM_EXTENSIONS: &[&str] = &[
+    "_GNU_SOURCE",
+    "_NETBSD_SOURCE",
+    "_OPENBSD_SOURCE",
+    "__EXTENSIONS__",
+    "_POSIX_PTHREAD_SEMANTICS",
+    "_DARWIN_C_SOURCE",
+    "_TANDEM_SOURCE",
+    "_ALL_SOURCE",
+];
+pub(super) fn configure(
+    build: &mut cc::Build,
+    out_dir: &Path,
+    os: &str,
+    big_endian: bool,
+    parallel: bool,
+    wasm_shim: bool,
+) -> Vec<&'static str> {
+    c_standard(build, out_dir);
+    let mut probe = Probe::new(build.get_compiler(), out_dir);
+    if !probe.compiler.is_like_msvc() {
+        for name in SYSTEM_EXTENSIONS {
+            if !probe.has_macro_override(name) {
+                probe.compiler_defines.insert(name, "1");
+            }
+        }
+    }
+    probe.link = probe.compile(MAIN, &[], true);
+    if wasm_shim && (os == "unknown" || !probe.link) {
+        build.flag("-std=c99");
+        probe.define_value("_POSIX_C_SOURCE", "199506L");
+        if parallel {
+            build.flag("-pthread");
+            probe.define("MYTHREAD_POSIX");
+        }
+        probe.write_config(build);
+        return Vec::new();
+    }
+
+    if !probe.link {
+        println!("cargo:warning=target C linker is unavailable; using existing bundled XZ defaults for link-dependent options");
+    }
+    if !probe.compiler.is_like_msvc() && !probe.has_macro_override("_FILE_OFFSET_BITS") {
+        let off_t = "#include <sys/types.h>\n\
+                     typedef char large_off_t[sizeof(off_t) >= 8 ? 1 : -1];\n";
+        let test = format!("{off_t}{MAIN}");
+        if !probe.codecheck(&test) {
+            probe.compiler_defines.insert("_FILE_OFFSET_BITS", "64");
+            if !probe.codecheck(&test) {
+                probe.compiler_defines.remove("_FILE_OFFSET_BITS");
+            }
+        }
+    }
+
+    if big_endian {
+        probe.define("WORDS_BIGENDIAN");
+    }
+    let clock = probe.clock(os);
+    let thread_library = if parallel {
+        probe.threads(build, os)
+    } else {
+        None
+    };
+    if os == "macos" {
+        probe.define("TUKLIB_CPUCORES_SYSCTL");
+        probe.define("TUKLIB_PHYSMEM_SYSCONF");
+    }
+    probe.write_config(build);
+    // The library flags follow the archive on the Rust link line, just as
+    // they follow liblzma in the upstream package metadata.
+    let mut dependencies = Vec::new();
+    if let Some(clock) = clock {
+        dependencies.push(clock);
+    }
+    if let Some(library) = thread_library {
+        dependencies.push(library);
+    }
+    dependencies
+}
+
+struct Probe<'a> {
+    compiler: cc::Tool,
+    dir: &'a Path,
+    definitions: BTreeMap<&'static str, &'static str>,
+    compiler_defines: BTreeMap<&'static str, &'static str>,
+    link: bool,
+    link_flags: Vec<&'static str>,
+}
+
+impl<'a> Probe<'a> {
+    fn new(compiler: cc::Tool, dir: &'a Path) -> Self {
+        Self {
+            compiler,
+            dir,
+            definitions: BTreeMap::new(),
+            compiler_defines: BTreeMap::new(),
+            link: false,
+            link_flags: Vec::new(),
+        }
+    }
+
+    fn define_value(&mut self, name: &'static str, value: &'static str) {
+        self.definitions.insert(name, value);
+    }
+
+    fn define(&mut self, name: &'static str) {
+        self.define_value(name, "1");
+    }
+
+    fn definitions(&self) -> String {
+        let mut source = String::new();
+        for (name, value) in &self.definitions {
+            writeln!(source, "#define {name} {value}").unwrap();
+        }
+        source
+    }
+
+    fn has_macro_override(&self, name: &str) -> bool {
+        let mut args = self.compiler.args().iter().map(|arg| arg.to_string_lossy());
+        while let Some(arg) = args.next() {
+            if let Some(value) = arg.strip_prefix("-D").or_else(|| arg.strip_prefix("-U")) {
+                let value = if value.is_empty() {
+                    args.next().unwrap_or_default()
+                } else {
+                    value.into()
+                };
+                if value.split('=').next() == Some(name) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = self.compiler.to_command();
+        for (name, value) in &self.compiler_defines {
+            cmd.arg(format!("-D{name}={value}"));
+        }
+        cmd
+    }
+
+    fn write_config(&self, build: &mut cc::Build) {
+        let mut config = CONFIG.to_owned();
+        for (&name, &value) in &self.compiler_defines {
+            // Feature-test macros must precede even compiler-preincluded headers.
+            build.define(name, value);
+            writeln!(config, "// -D{name}={value}").unwrap();
+        }
+        config.push_str(&self.definitions());
+        fs::write(self.dir.join("config.h"), config).unwrap();
+    }
+
+    fn compile(&self, source: &str, extra: &[&str], link: bool) -> bool {
+        let input = self.dir.join("xz-probe.c");
+        let mut code = self.definitions();
+        code.push_str(source);
+        fs::write(&input, code).unwrap();
+        let mut cmd = self.command();
+        cmd.args(extra);
+        if self.compiler.is_like_msvc() {
+            if link {
+                cmd.arg(format!("/Fe{}", self.dir.join("xz-probe.exe").display()));
+            } else {
+                cmd.arg("/c");
+            }
+            cmd.arg(format!("/Fo{}", self.dir.join("xz-probe.obj").display()));
+            cmd.arg(format!("/Tc{}", input.display()));
+        } else if link {
+            cmd.arg(input)
+                .arg("-o")
+                .arg(self.dir.join("xz-probe"))
+                .args(&self.link_flags);
+        } else {
+            cmd.arg("-c")
+                .arg(input)
+                .arg("-o")
+                .arg(self.dir.join("xz-probe.o"));
+        }
+        succeeds(&mut cmd)
+    }
+
+    fn links(&self, source: &str) -> bool {
+        self.link && self.compile(source, &[], true)
+    }
+
+    fn codecheck(&self, source: &str) -> bool {
+        self.compile(source, &[], self.link)
+    }
+
+    fn compiles(&self, source: &str) -> bool {
+        self.compile(source, &[], false)
+    }
+
+    fn symbol(&self, header: &str, name: &str) -> bool {
+        self.links(&format!(
+            "#include <{header}>\n             int main(int argc, char **argv) {{\n               (void)argv;\n             #ifdef {name}\n               (void)argc;\n               return 0;\n             #else\n               return ((int *)(&{name}))[argc];\n             #endif\n             }}"
+        ))
+    }
+
+    fn define_if_symbol(&mut self, header: &str, symbol: &str, definition: &'static str) {
+        if self.symbol(header, symbol) {
+            self.define(definition);
+        }
+    }
+
+    fn clock(&mut self, os: &str) -> Option<&'static str> {
+        if !self.link {
+            if matches!(os, "freebsd" | "illumos" | "solaris") {
+                self.define("HAVE_CLOCK_GETTIME");
+            }
+            return None;
+        }
+        let library = if self.symbol("time.h", "clock_gettime") {
+            None
+        } else if !self.compiler.is_like_msvc() {
+            self.link_flags.push("-lrt");
+            if self.symbol("time.h", "clock_gettime") {
+                Some("rt")
+            } else {
+                self.link_flags.pop();
+                return None;
+            }
+        } else {
+            return None;
+        };
+        self.define("HAVE_CLOCK_GETTIME");
+        self.define_if_symbol("time.h", "CLOCK_MONOTONIC", "HAVE_CLOCK_MONOTONIC");
+        library
+    }
+
+    fn threads(&mut self, build: &mut cc::Build, os: &str) -> Option<&'static str> {
+        if self.compiles(&format!(
+            "#if !defined(_WIN32) || defined(__CYGWIN__)\n#error not Win32\n#endif\n{MAIN}"
+        )) {
+            if self.compiles(&format!(
+                "typedef char win32_threads[sizeof(void *) == 4 ? 1 : -1];\n{MAIN}"
+            )) {
+                self.define("MYTHREAD_WIN95");
+            } else {
+                self.define("MYTHREAD_VISTA");
+            }
+            return None;
+        }
+
+        self.define("MYTHREAD_POSIX");
+        if !self.link {
+            build.flag("-pthread");
+            return None;
+        }
+        let library = self.pthreads(build, os);
+        if self.definitions.contains_key("HAVE_CLOCK_MONOTONIC") {
+            self.define_if_symbol(
+                "pthread.h",
+                "pthread_condattr_setclock",
+                "HAVE_PTHREAD_CONDATTR_SETCLOCK",
+            );
+        }
+        library
+    }
+
+    fn pthreads(&mut self, build: &mut cc::Build, os: &str) -> Option<&'static str> {
+        let libc = r#"
+#include <pthread.h>
+static void *start(void *arg) { return arg; }
+int main(void)
+{
+    pthread_t thread;
+    pthread_create(&thread, 0, start, 0);
+    pthread_detach(thread);
+    pthread_cancel(thread);
+    pthread_join(thread, 0);
+    pthread_atfork(0, 0, 0);
+    pthread_exit(0);
+    return 0;
+}
+"#;
+        if self.links(libc) {
+            return None;
+        }
+
+        let minimal = r#"
+#include <pthread.h>
+static void *start(void *arg) { return arg; }
+int main(void)
+{
+    pthread_t thread;
+    pthread_create(&thread, 0, start, 0);
+    pthread_join(thread, 0);
+    return 0;
+}
+"#;
+        self.link_flags.push("-pthread");
+        if self.links(minimal) {
+            build.flag("-pthread");
+            self.link_flags.pop();
+            // Some drivers (such as Android's) accept -pthread even though
+            // liblzma's pthread calls are resolved by libc.
+            let library = if self.links(minimal) {
+                None
+            } else {
+                self.link_flags.push("-lpthread");
+                let linked = self.links(minimal);
+                self.link_flags.pop();
+                assert!(
+                    linked,
+                    "the target's -pthread mode needs an unsupported link library"
+                );
+                Some("pthread")
+            };
+            self.link_flags.push("-pthread");
+            return library;
+        }
+        self.link_flags.pop();
+
+        for (flag, header, symbol) in [
+            ("-lpthreads", "pthread.h", "pthread_create"),
+            ("-lpthread", "pthread.h", "pthread_create"),
+            ("-lthread", "thread.h", "thr_create"),
+        ] {
+            if flag == "-lthread" && !matches!(os, "solaris" | "illumos") {
+                continue;
+            }
+            self.link_flags.push(flag);
+            if self.symbol(header, symbol) {
+                return flag.strip_prefix("-l");
+            }
+            self.link_flags.pop();
+        }
+        panic!("the bundled liblzma parallel feature requires a target pthread library");
+    }
+}
+
+fn succeeds(command: &mut Command) -> bool {
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_or(false, |status| status.success())
+}
+
+// XZ requests C11 and lets CMake decay to C99 on older compilers.
+fn c_standard(build: &mut cc::Build, out_dir: &Path) {
+    let probe = Probe::new(build.get_compiler(), out_dir);
+    let c11 = format!("#if __STDC_VERSION__ != 201112L\n#error not C11\n#endif\n{MAIN}");
+    if probe.compiles(&c11) {
+        return;
+    }
+
+    if probe.compiler.is_like_msvc() {
+        if probe.compile(&c11, &["/std:c11"], false) {
+            build.flag("/std:c11");
+        }
+    } else {
+        let strict = probe.compiles(&format!(
+            "#ifndef __STRICT_ANSI__\n#error GNU extensions are enabled\n#endif\n{MAIN}"
+        ));
+        let (c11_flag, c99_flag) = if strict {
+            ("-std=c11", "-std=c99")
+        } else {
+            ("-std=gnu11", "-std=gnu99")
+        };
+        if probe.compile(&c11, &[c11_flag], false) {
+            build.flag(c11_flag);
+        } else {
+            build.flag(c99_flag);
+        }
+    }
+}
