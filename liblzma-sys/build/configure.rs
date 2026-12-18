@@ -25,9 +25,9 @@ const X86_CRC_SOURCES: &[&str] = &[
 pub(super) fn configure(
     build: &mut cc::Build,
     out_dir: &Path,
-    arch: &str,
     os: &str,
-    big_endian: bool,
+    target_endian: &str,
+    target_pointer_width: u8,
     parallel: bool,
     wasm_shim: bool,
 ) -> Vec<&'static str> {
@@ -39,6 +39,14 @@ pub(super) fn configure(
                 probe.compiler_defines.insert(name, "1");
             }
         }
+    }
+    let endian = probe.endian(target_pointer_width);
+    assert_eq!(
+        endian, target_endian,
+        "target C compiler and Rust endianness mismatch"
+    );
+    if endian == "big" {
+        probe.define("WORDS_BIGENDIAN");
     }
     probe.link = probe.compile(MAIN, &[], true);
     if wasm_shim && (os == "unknown" || !probe.link) {
@@ -67,9 +75,6 @@ pub(super) fn configure(
         }
     }
 
-    if big_endian {
-        probe.define("WORDS_BIGENDIAN");
-    }
     let clock = probe.clock(os);
     let thread_library = if parallel {
         probe.threads(build, os)
@@ -82,7 +87,7 @@ pub(super) fn configure(
         probe.define("TUKLIB_CPUCORES_SYSCTL");
         probe.define("TUKLIB_PHYSMEM_SYSCONF");
     }
-    probe.integer(arch, big_endian);
+    probe.integer();
     probe.crc();
 
     if matches!(
@@ -174,13 +179,13 @@ impl<'a> Probe<'a> {
     }
 
     fn write_config(&self, build: &mut cc::Build) {
-        let mut config = CONFIG.to_owned();
+        let mut config = self.definitions();
         for (&name, &value) in &self.compiler_defines {
             // Feature-test macros must precede even compiler-preincluded headers.
             build.define(name, value);
             writeln!(config, "// -D{name}={value}").unwrap();
         }
-        config.push_str(&self.definitions());
+        config.push_str(CONFIG);
         fs::write(self.dir.join("config.h"), config).unwrap();
     }
 
@@ -211,6 +216,37 @@ impl<'a> Probe<'a> {
                 .arg(self.dir.join("xz-probe.o"));
         }
         succeeds(&mut cmd)
+    }
+
+    fn endian(&self, pointer_width: u8) -> &'static str {
+        // Like CMake's TestBigEndian, inspect target data without running it.
+        let source = format!(
+            r#"
+#include <limits.h>
+#include <stdint.h>
+typedef char rust_pointer_width[sizeof(void *) * CHAR_BIT == {pointer_width} ? 1 : -1];
+extern const uint16_t lzma_rs_byte_order[];
+const uint16_t lzma_rs_byte_order[] = {{0x4c5a, 0x4d41, 0x2d52, 0x532d, 0x4142, 0x4921}};
+"#
+        );
+        let (object, disable_lto) = if self.compiler.is_like_msvc() {
+            ("xz-probe.obj", "/GL-")
+        } else {
+            ("xz-probe.o", "-fno-lto")
+        };
+        for flags in [&[][..], &[disable_lto][..]] {
+            if self.compile(&source, flags, false) {
+                if let Ok(bytes) = fs::read(self.dir.join(object)) {
+                    let contains = |marker: &[u8]| bytes.windows(marker.len()).any(|w| w == marker);
+                    match (contains(b"LZMA-RS-ABI!"), contains(b"ZLAMR--SBA!I")) {
+                        (true, false) => return "big",
+                        (false, true) => return "little",
+                        _ => {}
+                    }
+                }
+            }
+        }
+        panic!("cannot determine target C byte order; check CC and CFLAGS match Rust's {pointer_width}-bit target");
     }
 
     fn links(&self, source: &str) -> bool {
@@ -522,7 +558,7 @@ int main(void)
         found
     }
 
-    fn integer(&mut self, arch: &str, big_endian: bool) {
+    fn integer(&mut self) {
         if self.codecheck(
             r#"
 #include <stdint.h>
@@ -548,7 +584,7 @@ int main(void)
             self.define("HAVE_SYS_BYTEORDER_H");
         }
 
-        if self.fast_unaligned(arch, big_endian) {
+        if !self.compiler.is_like_msvc() && self.fast_unaligned_codegen() {
             self.define("TUKLIB_FAST_UNALIGNED_ACCESS");
         }
         if self.codecheck("int main(void) { return __builtin_assume_aligned(\"\", 1) == 0; }") {
@@ -556,37 +592,19 @@ int main(void)
         }
     }
 
-    fn fast_unaligned(&self, arch: &str, big_endian: bool) -> bool {
-        let tested = |condition| {
-            self.codecheck(&format!(
-                "#if !({condition})\n#error no unaligned access\n#endif\n{MAIN}"
-            ))
-        };
-        match arch {
-            "x86" | "x86_64" | "powerpc64" => true,
-            "powerpc" => big_endian,
-            "arm" | "riscv32" | "riscv64" => tested(
-                "defined(__ARM_FEATURE_UNALIGNED) || defined(__riscv_misaligned_fast) || defined(_MSC_VER)",
-            ),
-            "aarch64" | "arm64ec" => {
-                tested(
-                    "defined(_MSC_VER) || (defined(__ARM_FEATURE_UNALIGNED) && (!defined(__GNUC__) || defined(__clang__)))",
-                ) || (tested("defined(__ARM_FEATURE_UNALIGNED)") && self.has_wide_load("ldrb"))
-            }
-            "loongarch32" | "loongarch64" => self.has_wide_load("ld.bu"),
-            _ => false,
-        }
-    }
-
-    fn has_wide_load(&self, byte_load: &str) -> bool {
-        // Check the compiler's generated instructions without running target
-        // code or requiring a separate target objdump on the build machine.
+    fn fast_unaligned_codegen(&self) -> bool {
+        // Some compilers do not advertise strict alignment in their macros.
         let input = self.dir.join("xz-probe.c");
         fs::write(
             &input,
             [
                 &self.definitions(),
+                "#define LIBLZMA_RS_PROBE_UNALIGNED 1\n",
+                CONFIG,
                 r#"
+#ifndef LIBLZMA_RS_CHECK_UNALIGNED
+#error no code generation check needed
+#endif
 #include <string.h>
 unsigned int load(const void *p);
 unsigned int load(const void *p)
@@ -610,7 +628,7 @@ unsigned int load(const void *p)
             !output
                 .lines()
                 .filter_map(|line| line.split_whitespace().next())
-                .any(|opcode| opcode == byte_load)
+                .any(|opcode| matches!(opcode, "ldrb" | "ld.bu"))
         })
     }
 

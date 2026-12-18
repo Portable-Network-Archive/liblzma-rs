@@ -36,7 +36,6 @@ fn main() {
     }
 
     let want_parallel = cfg!(feature = "parallel");
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     track_vendored_inputs(&target, &target_os);
 
@@ -110,7 +109,11 @@ fn main() {
             build.flag(flag);
         }
     }
-    let big_endian = env::var("CARGO_CFG_TARGET_ENDIAN").as_deref() == Ok("big");
+    let target_endian = env::var("CARGO_CFG_TARGET_ENDIAN").unwrap();
+    let target_pointer_width = env::var("CARGO_CFG_TARGET_POINTER_WIDTH")
+        .unwrap()
+        .parse()
+        .unwrap();
     let wasm_shim = target == "wasm32-unknown-unknown" || target.starts_with("wasm32-wasi");
     if wasm_shim {
         for header in ["assert.h", "stdlib.h", "string.h"] {
@@ -121,9 +124,9 @@ fn main() {
     let dependencies = configure::configure(
         &mut build,
         &out_dir,
-        &arch,
         &target_os,
-        big_endian,
+        &target_endian,
+        target_pointer_width,
         want_parallel,
         wasm_shim,
     );

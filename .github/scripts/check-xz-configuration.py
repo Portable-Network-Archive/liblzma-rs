@@ -100,25 +100,20 @@ def cargo_target(messages, archiver, trace):
     [script] = scripts
     output = Path(script["out_dir"])
     config = (output / "config.h").read_text()
+    names = set(re.findall(r"^#[ \t]*define[ \t]+([A-Za-z_]\w*)", config, re.MULTILINE))
+    command_defines = dict(re.findall(r"^// -D(\w+)=(\w+)$", config, re.MULTILINE))
+    observed = json.loads(trace.read_text())
+    arguments = observed["arguments"]
+    actual = {}
+    apply_macro_options(actual, arguments)
+    if {name: actual.get(name) for name in command_defines} != command_defines:
+        raise ValueError("target compiler did not receive the recorded -D arguments")
+    names.update(actual)
     defines = {
         name: value for name, value in re.findall(
-            r"^#define +([A-Za-z_]\w*) +(.+)$", config, re.MULTILINE
-        ) if automatic(name)
+            r"^#define[ \t]+([A-Za-z_]\w*)[ \t]+(.+)$", observed["macros"], re.MULTILINE
+        ) if name in names and automatic(name)
     }
-    command_defines = dict(re.findall(r"^// -D(\w+)=(\w+)$", config, re.MULTILINE))
-    command_options = None
-    if trace:
-        arguments = json.loads(trace.read_text())
-        actual = dict(
-            (argument[2:].partition("=")[0], argument.partition("=")[2] or "1")
-            for argument in arguments if argument.startswith("-D")
-        )
-        if {name: actual.get(name) for name in command_defines} != command_defines:
-            raise ValueError("target compiler did not receive the recorded -D arguments")
-        command_options = options(arguments)
-        apply_macro_options(defines, arguments)
-    else:
-        defines.update(command_defines)
     objects = subprocess.check_output(
         [archiver, "t", str(output / "liblzma.a")], text=True
     ).splitlines()
@@ -127,7 +122,7 @@ def cargo_target(messages, archiver, trace):
         for obj in objects if Path(obj).suffix in (".o", ".obj")
     }
     libraries = {lib.split("=")[-1] for lib in script["linked_libs"]} - {"lzma"}
-    return defines, sources, libraries, command_options
+    return defines, sources, libraries, options(arguments)
 
 
 def compare(cmake, cargo):
@@ -142,9 +137,8 @@ def compare(cmake, cargo):
     for index, (expected_defines, expected_options) in enumerate(groups):
         expected[f"definitions (C group {index})"] = set(expected_defines.items())
         actual[f"definitions (C group {index})"] = set(defines.items())
-        if command_options is not None:
-            expected[f"compiler options (C group {index})"] = set(expected_options.items())
-            actual[f"compiler options (C group {index})"] = set(command_options.items())
+        expected[f"compiler options (C group {index})"] = set(expected_options.items())
+        actual[f"compiler options (C group {index})"] = set(command_options.items())
     matches = True
     for name, values in expected.items():
         if values != actual[name]:
@@ -180,7 +174,8 @@ Use CMake 3.22 or later for compiler standard mode comparison.""",
         "--pthread-in-libc", action="store_true",
         help="the target driver accepts -pthread but resolves the symbols in libc (e.g. Android)",
     )
-    parser.add_argument("--cc-trace", type=Path, help="argv captured by trace-xz-compiler.py")
+    parser.add_argument("--cc-trace", type=Path, required=True,
+                        help="compiler options and macros captured by trace-xz-compiler.py")
     args = parser.parse_args()
     if compare(cmake_target(args.cmake_build, args.pthread_in_libc),
                cargo_target(args.cargo_json, args.ar, args.cc_trace)):

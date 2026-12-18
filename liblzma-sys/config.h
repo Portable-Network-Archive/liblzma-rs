@@ -42,3 +42,32 @@
 #define HAVE_MF_BT4 1
 #define HAVE_MF_HC3 1
 #define HAVE_MF_HC4 1
+
+#ifndef TUKLIB_FAST_UNALIGNED_ACCESS
+// ARM64EC also defines _M_X64.
+#  if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+#    if defined(_MSC_VER) || (defined(__ARM_FEATURE_UNALIGNED) \
+                             && (!defined(__GNUC__) || defined(__clang__)))
+#      define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#    elif defined(LIBLZMA_RS_PROBE_UNALIGNED) && defined(__ARM_FEATURE_UNALIGNED)
+#      define LIBLZMA_RS_CHECK_UNALIGNED 1
+#    endif
+#  elif defined(__i386__) || defined(__i386) \
+        || defined(__x86_64__) || defined(__x86_64) || defined(__amd64) \
+        || defined(_M_IX86) || defined(_M_X64)
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(__powerpc64__) || defined(__ppc64__) || defined(__PPC64__) \
+        || (defined(_ARCH_PPC64) && defined(__64BIT__))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(WORDS_BIGENDIAN) && (defined(__powerpc__) || defined(__ppc__) \
+                                     || defined(__PPC__) || defined(_ARCH_PPC))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif (defined(__arm__) || defined(_M_ARM)) \
+        && (defined(__ARM_FEATURE_UNALIGNED) || defined(_MSC_VER))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(__riscv) && (defined(__riscv_misaligned_fast) || defined(_MSC_VER))
+#    define TUKLIB_FAST_UNALIGNED_ACCESS 1
+#  elif defined(LIBLZMA_RS_PROBE_UNALIGNED) && defined(__loongarch__)
+#    define LIBLZMA_RS_CHECK_UNALIGNED 1
+#  endif
+#endif
