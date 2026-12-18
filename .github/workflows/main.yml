@@ -5,6 +5,9 @@ jobs:
   test:
     name: Test
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -43,10 +46,12 @@ jobs:
             static: yes
             crt_static: yes
           - os: windows-latest
-            rust: stable-x86_64-gnu
+            rust: stable-x86_64-msvc
             target: i686-pc-windows-gnu
+            windows_gnu: true
           - os: windows-latest
             rust: stable-x86_64-gnu
+            windows_gnu: true
           - os: windows-11-arm
             rust: stable-aarch64-pc-windows-msvc
           - os: windows-11-arm
@@ -67,6 +72,30 @@ jobs:
       if: matrix.target
       run: echo "CARGO_BUILD_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       shell: bash
+    - name: Install i686 MinGW
+      if: matrix.target == 'i686-pc-windows-gnu'
+      id: mingw32
+      uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+      with:
+        msystem: MINGW32
+        release: false
+        update: true
+        install: mingw-w64-i686-gcc
+    - name: Configure Windows GNU tools
+      if: matrix.windows_gnu
+      env:
+        TARGET: ${{ matrix.target || 'x86_64-pc-windows-gnu' }}
+        MSYS2_ROOT: ${{ steps.mingw32.outputs.msys2-location }}
+      run: |
+        if [[ "$TARGET" == i686-pc-windows-gnu ]]; then
+          printf '%s\\mingw32\\bin\n' "$MSYS2_ROOT" >> "$GITHUB_PATH"
+        fi
+        target="${TARGET//-/_}"
+        toolchain="${TARGET%%-*}-w64-mingw32"
+        {
+          echo "CC_$target=$toolchain-gcc"
+          echo "AR_$target=$toolchain-gcc-ar"
+        } >> "$GITHUB_ENV"
     - uses: Swatinem/rust-cache@v2
       with:
         cache-targets: "false"
@@ -96,7 +125,14 @@ jobs:
         cargo test --features parallel,static
         cargo clean -p liblzma -p liblzma-sys
       if: ${{ startsWith(matrix.os, 'ubuntu') }}
-    - run: |
+    - env:
+        WINDOWS_GNU: ${{ matrix.windows_gnu }}
+      run: |
+        if [[ "$WINDOWS_GNU" == true ]]; then
+          export CFLAGS="${CFLAGS:+$CFLAGS }-ffat-lto-objects"
+          export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clink-arg=-fuse-linker-plugin"
+          export RUSTDOCFLAGS="${RUSTDOCFLAGS:+$RUSTDOCFLAGS }-Clink-arg=-fuse-linker-plugin"
+        fi
         cargo test --all-features
         cargo clean -p liblzma -p liblzma-sys
       if: ${{ !startsWith(matrix.os, 'ubuntu') }}
