@@ -46,10 +46,12 @@ jobs:
             static: yes
             crt_static: yes
           - os: windows-latest
-            rust: stable-x86_64-gnu
+            rust: stable-x86_64-msvc
             target: i686-pc-windows-gnu
+            windows_gnu: true
           - os: windows-latest
             rust: stable-x86_64-gnu
+            windows_gnu: true
           - os: windows-11-arm
             rust: stable-aarch64-pc-windows-msvc
           - os: windows-11-arm
@@ -80,7 +82,7 @@ jobs:
         update: true
         install: mingw-w64-i686-gcc
     - name: Configure Windows GNU tools
-      if: matrix.rust == 'stable-x86_64-gnu'
+      if: matrix.windows_gnu
       env:
         TARGET: ${{ matrix.target || 'x86_64-pc-windows-gnu' }}
         MSYS2_ROOT: ${{ steps.mingw32.outputs.msys2-location }}
@@ -124,9 +126,9 @@ jobs:
         cargo clean -p liblzma -p liblzma-sys
       if: ${{ startsWith(matrix.os, 'ubuntu') }}
     - env:
-        RUST_TOOLCHAIN: ${{ matrix.rust }}
+        WINDOWS_GNU: ${{ matrix.windows_gnu }}
       run: |
-        if [[ "$RUST_TOOLCHAIN" == stable-x86_64-gnu ]]; then
+        if [[ "$WINDOWS_GNU" == true ]]; then
           export CFLAGS="${CFLAGS:+$CFLAGS }-ffat-lto-objects"
           export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clink-arg=-fuse-linker-plugin"
           export RUSTDOCFLAGS="${RUSTDOCFLAGS:+$RUSTDOCFLAGS }-Clink-arg=-fuse-linker-plugin"
