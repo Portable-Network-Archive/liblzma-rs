@@ -17,9 +17,15 @@ const SYSTEM_EXTENSIONS: &[&str] = &[
     "_TANDEM_SOURCE",
     "_ALL_SOURCE",
 ];
+const X86_CRC_SOURCES: &[&str] = &[
+    "xz/src/liblzma/check/crc32_x86.S",
+    "xz/src/liblzma/check/crc64_x86.S",
+];
+
 pub(super) fn configure(
     build: &mut cc::Build,
     out_dir: &Path,
+    arch: &str,
     os: &str,
     big_endian: bool,
     parallel: bool,
@@ -76,6 +82,22 @@ pub(super) fn configure(
         probe.define("TUKLIB_CPUCORES_SYSCTL");
         probe.define("TUKLIB_PHYSMEM_SYSCONF");
     }
+    probe.integer(arch, big_endian);
+    probe.crc();
+
+    if matches!(
+        os,
+        "windows" | "cygwin" | "freebsd" | "hurd" | "linux" | "mirbsd" | "netbsd" | "openbsd"
+    ) && !probe.compiler.is_like_msvc()
+        && probe.links(&format!(
+            "#ifndef __i386__\n#error not i386\n#endif\n{MAIN}"
+        ))
+        && X86_CRC_SOURCES.iter().all(|source| probe.assembles(source))
+    {
+        probe.define("HAVE_CRC_X86_ASM");
+        build.files(X86_CRC_SOURCES);
+    }
+
     probe.write_config(build);
     // The library flags follow the archive on the Rust link line, just as
     // they follow liblzma in the upstream package metadata.
@@ -498,6 +520,193 @@ int main(void)
             self.define("HAVE_SYS_PARAM_H");
         }
         found
+    }
+
+    fn integer(&mut self, arch: &str, big_endian: bool) {
+        if self.codecheck(
+            r#"
+#include <stdint.h>
+int main(void)
+{
+    return (int)(__builtin_bswap16(1) ^ __builtin_bswap32(1) ^ __builtin_bswap64(1));
+}
+"#,
+        ) {
+            self.define("HAVE___BUILTIN_BSWAPXX");
+        } else if self.header("byteswap.h") {
+            self.define("HAVE_BYTESWAP_H");
+            for (symbol, definition) in [
+                ("bswap_16", "HAVE_BSWAP_16"),
+                ("bswap_32", "HAVE_BSWAP_32"),
+                ("bswap_64", "HAVE_BSWAP_64"),
+            ] {
+                self.define_if_symbol("byteswap.h", symbol, definition);
+            }
+        } else if self.header("sys/endian.h") {
+            self.define("HAVE_SYS_ENDIAN_H");
+        } else if self.header("sys/byteorder.h") {
+            self.define("HAVE_SYS_BYTEORDER_H");
+        }
+
+        if self.fast_unaligned(arch, big_endian) {
+            self.define("TUKLIB_FAST_UNALIGNED_ACCESS");
+        }
+        if self.codecheck("int main(void) { return __builtin_assume_aligned(\"\", 1) == 0; }") {
+            self.define("HAVE___BUILTIN_ASSUME_ALIGNED");
+        }
+    }
+
+    fn fast_unaligned(&self, arch: &str, big_endian: bool) -> bool {
+        let tested = |condition| {
+            self.codecheck(&format!(
+                "#if !({condition})\n#error no unaligned access\n#endif\n{MAIN}"
+            ))
+        };
+        match arch {
+            "x86" | "x86_64" | "powerpc64" => true,
+            "powerpc" => big_endian,
+            "arm" | "riscv32" | "riscv64" => tested(
+                "defined(__ARM_FEATURE_UNALIGNED) || defined(__riscv_misaligned_fast) || defined(_MSC_VER)",
+            ),
+            "aarch64" | "arm64ec" => {
+                tested(
+                    "defined(_MSC_VER) || (defined(__ARM_FEATURE_UNALIGNED) && (!defined(__GNUC__) || defined(__clang__)))",
+                ) || (tested("defined(__ARM_FEATURE_UNALIGNED)") && self.has_wide_load("ldrb"))
+            }
+            "loongarch32" | "loongarch64" => self.has_wide_load("ld.bu"),
+            _ => false,
+        }
+    }
+
+    fn has_wide_load(&self, byte_load: &str) -> bool {
+        // Check the compiler's generated instructions without running target
+        // code or requiring a separate target objdump on the build machine.
+        let input = self.dir.join("xz-probe.c");
+        fs::write(
+            &input,
+            [
+                &self.definitions(),
+                r#"
+#include <string.h>
+unsigned int load(const void *p);
+unsigned int load(const void *p)
+{
+    unsigned int value;
+    memcpy(&value, p, sizeof(value));
+    return value;
+}
+"#,
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let assembly = self.dir.join("xz-probe.s");
+        succeeds(
+            self.command()
+                .args(["-O2", "-fno-lto", "-S", "-o"])
+                .arg(&assembly)
+                .arg(input),
+        ) && fs::read_to_string(assembly).map_or(false, |output| {
+            !output
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .any(|opcode| opcode == byte_load)
+        })
+    }
+
+    fn crc(&mut self) {
+        let warning_flag = if self.compiler.is_like_msvc() {
+            "/WX"
+        } else {
+            "-Werror"
+        };
+        if self.compile(
+            &format!("__attribute__((__constructor__)) static void init(void) {{}}\n{MAIN}"),
+            &[warning_flag],
+            self.link,
+        ) {
+            self.define("HAVE_FUNC_ATTRIBUTE_CONSTRUCTOR");
+        }
+        if self.header("cpuid.h") {
+            self.define("HAVE_CPUID_H");
+        }
+        if self.header("immintrin.h") {
+            self.define("HAVE_IMMINTRIN_H");
+            if self.codecheck(
+                r#"
+#include <immintrin.h>
+int main(void)
+{
+    __m128i value = _mm_setzero_si128();
+    return _mm_movemask_epi8(value);
+}
+"#,
+            ) {
+                self.define("HAVE__MM_MOVEMASK_EPI8");
+            }
+            if self.codecheck(
+                r#"
+#include <immintrin.h>
+#if defined(__e2k__) && __iset__ < 6
+#error CLMUL requires e2k instruction set 6
+#endif
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__EDG__)
+__attribute__((__target__("ssse3,sse4.1,pclmul")))
+#endif
+int main(void)
+{
+    __m128i a = _mm_set_epi64x(1, 2);
+    a = _mm_clmulepi64_si128(a, a, 0);
+    return _mm_cvtsi128_si32(a);
+}
+"#,
+            ) {
+                self.define("HAVE_USABLE_CLMUL");
+            }
+        }
+
+        if self.codecheck(
+            r#"
+#include <stdint.h>
+#ifndef _MSC_VER
+#include <arm_acle.h>
+#endif
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__EDG__)
+__attribute__((__target__("+crc")))
+#endif
+int main(void) { return __crc32d(1, 2) != 0; }
+"#,
+        ) {
+            self.define("HAVE_ARM64_CRC32");
+            if self.symbol("sys/auxv.h", "getauxval") {
+                self.define("HAVE_GETAUXVAL");
+                self.define_if_symbol("sys/auxv.h", "HWCAP_CRC32", "HAVE_HWCAP_CRC32");
+            }
+            self.define_if_symbol("sys/auxv.h", "elf_aux_info", "HAVE_ELF_AUX_INFO");
+            self.define_if_symbol("sys/sysctl.h", "sysctlbyname", "HAVE_SYSCTLBYNAME");
+        }
+
+        if self.codecheck(
+            r#"
+#if !defined(__loongarch__) || __loongarch_grlen < 64
+#error requires LoongArch64
+#endif
+#include <larchintrin.h>
+int main(void) { return __crc_w_w_w(1, 2); }
+"#,
+        ) {
+            self.define("HAVE_LOONGARCH_CRC32");
+        }
+    }
+
+    fn assembles(&self, source: &str) -> bool {
+        succeeds(
+            self.command()
+                .arg("-c")
+                .arg(source)
+                .arg("-o")
+                .arg(self.dir.join("xz-probe.o")),
+        )
     }
 }
 

@@ -36,6 +36,7 @@ fn main() {
     }
 
     let want_parallel = cfg!(feature = "parallel");
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     track_vendored_inputs(&target, &target_os);
 
@@ -120,6 +121,7 @@ fn main() {
     let dependencies = configure::configure(
         &mut build,
         &out_dir,
+        &arch,
         &target_os,
         big_endian,
         want_parallel,
