@@ -88,7 +88,7 @@ jobs:
           run: ${{ env.VM_TEST }}
       - name: Test in NetBSD
         if: matrix.os == 'NetBSD'
-        uses: vmactions/NetBSD-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        uses: vmactions/NetBSD-vm@95591e4c694c9b657f0e8ecb0497b3b9043d6259 # v1.5.4
         with:
           copyback: false
           disable-cache: true
